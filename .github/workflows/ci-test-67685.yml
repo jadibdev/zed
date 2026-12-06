@@ -1,0 +1,134 @@
+name: ci-test-67685
+
+on:
+  push:
+    branches:
+      - ci-test-67685
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test_editor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force || true
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Install Linux dependencies
+        run: ./script/linux
+
+      - name: Configure lld linker
+        run: |
+          mkdir -p ./../.cargo
+          cat <<'EOF' > ./../.cargo/config.toml
+          [target.x86_64-unknown-linux-gnu]
+          rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+          EOF
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Check formatting
+        run: cargo fmt -p editor -- --check
+
+      - name: Restore Cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: zed-editor-test-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            zed-editor-test-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Build editor unit tests
+        run: cargo test -p editor --lib --no-run
+
+      - name: Save Cargo cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: zed-editor-test-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+
+      - name: Run autoclose delete tests
+        run: cargo test -p editor --lib test_always_treat_brackets_as_autoclosed -- --nocapture
+
+  clippy_editor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force || true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+
+      - name: Check if input.rs changed in latest code commit
+        id: check_fix
+        run: |
+          if git diff --name-only HEAD~2 HEAD~1 | grep -q "crates/editor/src/input.rs"; then
+            echo "run_clippy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_clippy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Linux dependencies
+        if: steps.check_fix.outputs.run_clippy == 'true'
+        run: ./script/linux
+
+      - name: Configure lld linker
+        if: steps.check_fix.outputs.run_clippy == 'true'
+        run: |
+          mkdir -p ./../.cargo
+          cat <<'EOF' > ./../.cargo/config.toml
+          [target.x86_64-unknown-linux-gnu]
+          rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+          EOF
+
+      - name: Install toolchain from rust-toolchain.toml
+        if: steps.check_fix.outputs.run_clippy == 'true'
+        run: rustup show
+
+      - name: Restore Cargo registry cache
+        if: steps.check_fix.outputs.run_clippy == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: zed-editor-clippy-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            zed-editor-clippy-${{ hashFiles('Cargo.lock') }}-
+            zed-editor-test-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Run ./script/clippy -p editor
+        if: steps.check_fix.outputs.run_clippy == 'true'
+        run: ./script/clippy -p editor
